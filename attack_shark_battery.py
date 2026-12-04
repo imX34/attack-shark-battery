@@ -192,10 +192,11 @@ try:
 except ImportError:
     arabic_reshaper = None
 
-VERSION = "0.5"
+VERSION = "0.6"
 WHATS_NEW = [                     # shown once after the app updates itself
-    "شاشة «وش الجديد» تطلع بعد كل تحديث",
-    "التحديث صار ينزل مباشرة من ملفات المستودع",
+    "طلب التحديث يبقى حتى لو قفلت التطبيق وفتحته",
+    "ما ينقفل التطبيق وهو يحدّث، وما ينفتح مرتين",
+    "يشوف التحديث أول ما ينرفع، بدون انتظار",
 ]
 INSTAGRAM_USER = "ixx34x"   # <- put your Instagram username here
 GITHUB_REPO = "imX34/attack-shark-battery"   # <- your GitHub repo (user/name)
@@ -462,16 +463,25 @@ UA = {"User-Agent": "AttackSharkBattery", "Cache-Control": "no-cache"}
 def vtuple(v):
     return tuple(int(x) for x in re.findall(r"\d+", v))
 
+API_URL = f"https://api.github.com/repos/{GITHUB_REPO}/contents/attack_shark_battery.py"
+
 def latest_version():
+    """Asks the GitHub API first: raw.githubusercontent.com caches files for
+    5 minutes, so right after an upload it still shows the old VERSION."""
     import urllib.request
-    try:
-        req = urllib.request.Request(f"{RAW_URL}?t={int(time.time())}", headers=UA)
-        with urllib.request.urlopen(req, timeout=15) as r:
-            text = r.read(200_000).decode("utf-8", "replace")
-        m = re.search(r'^VERSION\s*=\s*["\']([\d.]+)["\']', text, re.M)
-        return m.group(1) if m else None
-    except Exception:
-        return None
+    urls = [] if os.environ.get("ASB_RAW_URL") else [(API_URL, {"Accept": "application/vnd.github.raw"})]
+    urls.append((f"{RAW_URL}?t={int(time.time())}", {}))
+    for url, extra in urls:
+        try:
+            req = urllib.request.Request(url, headers={**UA, **extra})
+            with urllib.request.urlopen(req, timeout=15) as r:
+                text = r.read(200_000).decode("utf-8", "replace")
+            m = re.search(r'^VERSION\s*=\s*["\']([\d.]+)["\']', text, re.M)
+            if m:
+                return m.group(1)
+        except Exception:
+            continue
+    return None
 
 def download(url, dest, progress):
     import urllib.request
@@ -1010,8 +1020,9 @@ class App(tk.Tk):
         self.cv.bind("<Motion>", lambda e: self.cv.config(
             cursor="hand2" if any(inside(e, b) for b in targets()) else ""))
         self.tray = None
+        self.protocol("WM_DELETE_WINDOW", self.on_close)
+        threading.Thread(target=self.ipc_server, daemon=True).start()
         if pystray:
-            self.protocol("WM_DELETE_WINDOW", self.withdraw)
             self.tray = pystray.Icon("attack_shark", tray_image(None, False), "Attack Shark", self.menu())
             self.tray.run_detached()
             if "--tray" in sys.argv:
@@ -1026,6 +1037,12 @@ class App(tk.Tk):
             self.show_overlay("info", f"تم التحديث إلى {VERSION}", "|".join(WHATS_NEW).replace("|", chr(10)))
         for ms in (3000, 15000):
             self.after(ms, self.clean_old)
+        pv = CFG.get("pending_upd") or ""
+        if pv and vtuple(pv) > vtuple(VERSION):     # update was requested before the app was closed
+            self.after(400, lambda: self.on_update(pv))
+        elif pv:
+            CFG["pending_upd"] = ""
+            save(CFG_FILE, CFG)
         self.poll()
         self.tick()
 
@@ -1071,7 +1088,7 @@ class App(tk.Tk):
             pystray.MenuItem("إظهار النسبة على الأيقونة", lambda: self.setcfg("pct", not CFG["pct"]), checked=lambda item: CFG["pct"]),
             pystray.MenuItem("التشغيل مع ويندوز", lambda: toggle_startup(), checked=lambda item: startup_enabled()),
             pystray.MenuItem("تقرير الأجهزة (لماوس غير مدعوم)", report),
-            pystray.MenuItem("خروج", lambda: self.cmd.put("quit")))
+            pystray.MenuItem("خروج", lambda: self.cmd.put("quit"), enabled=lambda item: not self.updating()))
 
     def setcfg(self, key, v):
         CFG[key] = v
@@ -1107,7 +1124,7 @@ class App(tk.Tk):
 
     # ----- updates -----
     def updater(self):
-        time.sleep(20)
+        time.sleep(2)
         while True:
             v = latest_version()
             if v and vtuple(v) > vtuple(VERSION):
@@ -1116,10 +1133,44 @@ class App(tk.Tk):
 
     def clean_old(self):
         if getattr(sys, "frozen", False):
+            folder = os.path.dirname(sys.executable)
+            leftovers = [sys.executable + ".old"]
+            if self.upd_stage is None:      # half download from an app that was killed
+                leftovers.append(os.path.join(folder, "AttackSharkBattery.new.exe"))
+            for f in leftovers:
+                try:
+                    os.remove(f)
+                except OSError:
+                    pass
+
+    def updating(self):
+        return self.ov == "updating"
+
+    def on_close(self):
+        if self.updating():          # an interrupted update would leave a half-written file
+            self.bell()
+            return
+        if self.tray:
+            self.withdraw()
+        else:
+            self.quit_app()
+
+    def ipc_server(self):
+        """A second copy of the app connects here and asks this one to show itself."""
+        import socket
+        try:
+            srv = socket.socket()
+            srv.bind(("127.0.0.1", IPC_PORT))
+            srv.listen(2)
+        except OSError:
+            return
+        while True:
             try:
-                os.remove(sys.executable + ".old")
+                c, _ = srv.accept()
+                c.close()
+                self.cmd.put("open")
             except OSError:
-                pass
+                time.sleep(1)
 
     def visible(self):
         return self.state() == "normal" and self.winfo_viewable()
@@ -1127,6 +1178,9 @@ class App(tk.Tk):
     def on_update(self, v):
         first = self.upd != v
         self.upd = v
+        if CFG.get("pending_upd") != v:     # remember it, so a restart cannot skip the update
+            CFG["pending_upd"] = v
+            save(CFG_FILE, CFG)
         if first and self.tray:
             self.tray.update_menu()
         if CFG.get("upd_notified") != v and self.tray and not user_busy():
@@ -1232,7 +1286,7 @@ class App(tk.Tk):
                     self.on_update(c[1])
                 elif isinstance(c, tuple) and c[0] == "checked":
                     self.on_checked(c[1])
-                else:
+                elif not self.updating():
                     self.quit_app(); return
         except queue.Empty:
             pass
@@ -1415,5 +1469,30 @@ class App(tk.Tk):
         self.next_t = max(self.next_t + 1 / 60, now - 0.05)
         self.after(max(1, int((self.next_t - time.time()) * 1000)), self.tick)
 
+IPC_PORT = 47653
+
+def single_instance():
+    """Returns a mutex handle, or None if the app is already running (that copy is
+    then brought to the front). After an update the new copy waits for the old one."""
+    import ctypes, socket
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateMutexW.restype = ctypes.c_void_p
+    deadline = time.time() + (25 if "--updated" in sys.argv else 0)
+    while True:
+        h = k.CreateMutexW(None, False, r"Local\AttackSharkBattery")
+        if ctypes.get_last_error() != 183:          # 183 = already exists
+            return h or True
+        k.CloseHandle(ctypes.c_void_p(h))
+        if time.time() >= deadline:
+            try:
+                socket.create_connection(("127.0.0.1", IPC_PORT), timeout=2).close()
+            except OSError:
+                pass
+            return None
+        time.sleep(0.5)
+
 if __name__ == "__main__":
+    _mutex = single_instance()
+    if _mutex is None:
+        sys.exit(0)
     App().mainloop()
