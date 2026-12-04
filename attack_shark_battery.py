@@ -192,7 +192,11 @@ try:
 except ImportError:
     arabic_reshaper = None
 
-VERSION = "0.4"
+VERSION = "0.5"
+WHATS_NEW = [                     # shown once after the app updates itself
+    "شاشة «وش الجديد» تطلع بعد كل تحديث",
+    "التحديث صار ينزل مباشرة من ملفات المستودع",
+]
 INSTAGRAM_USER = "ixx34x"   # <- put your Instagram username here
 GITHUB_REPO = "imX34/attack-shark-battery"   # <- your GitHub repo (user/name)
 S, WW, HH = 2, 400, 574                  # S = supersampling for smooth edges
@@ -708,6 +712,19 @@ def overlay_img(tn, mode, title, sub):
     img = Image.new("RGBA", (WW * S, HH * S), ImageColor.getrgb(th["bottom"]) + (232,))
     d = ImageDraw.Draw(img)
     s = sc
+    if mode == "info":    # what's new after an update: sub = lines joined by newlines
+        d.rounded_rectangle(s(40, 120, 360, 410), 22 * S, fill=th["card"], outline=th["line"], width=S)
+        d.ellipse(s(CX - 26, 146, CX + 26, 198), fill=th["good"])
+        d.line(s(CX - 11, 172, CX - 3, 181, CX + 12, 162), fill="white", width=int(3.4 * S), joint="curve")
+        txt(d, s(CX, 226), title, 16, th["ink"], bold=True)
+        txt(d, s(CX, 250), "وش الجديد", 10.5, th["sub"])
+        for i, line in enumerate(sub.splitlines()[:3]):
+            y = 280 + i * 22
+            d.ellipse(s(330, y - 2.5, 335, y + 2.5), fill=th["good"])
+            txt(d, s(322, y), line, 11, th["ink"], "rm")
+        d.rounded_rectangle(s(*OV_BTN), 19 * S, fill=th["accent"])
+        txt(d, s(CX, 359), "تمام", 12, "white", bold=True)
+        return img.reduce(S)
     d.rounded_rectangle(s(*OV_CARD), 22 * S, fill=th["card"], outline=th["line"], width=S)
     if mode in ("prompt", "error"):
         col = th["accent"] if mode == "prompt" else th["red"]
@@ -978,6 +995,8 @@ class App(tk.Tk):
         def targets():
             if self.ov in ("prompt", "error"):
                 return {OV_BTN: self.start_update}
+            if self.ov == "info":
+                return {OV_BTN: self.close_overlay}
             if self.ov:
                 return {}
             return {b1: self.refresh, b2: self.toggle_view, CHK: self.check_now,
@@ -1004,6 +1023,7 @@ class App(tk.Tk):
         if "--updated" in sys.argv:
             self.after(1500, lambda: self.tray and self.tray.notify(
                 f"تم التحديث إلى الإصدار {VERSION}", "Attack Shark"))
+            self.show_overlay("info", f"تم التحديث إلى {VERSION}", "|".join(WHATS_NEW).replace("|", chr(10)))
         for ms in (3000, 15000):
             self.after(ms, self.clean_old)
         self.poll()
